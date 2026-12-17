@@ -64,7 +64,7 @@ internal static class PathParser
             break;
         }
 
-        if (!hasWhitespace)
+        if (hasWhitespace is false)
         {
             return pathExpression;
         }
@@ -72,7 +72,7 @@ internal static class PathParser
         var builder = new StringBuilder(pathExpression.Length);
         var quote = '\0';
         var escaped = false;
-        var separatesToken = false;
+        var hasPendingWhitespace = false;
 
         foreach (var c in pathExpression)
         {
@@ -96,27 +96,29 @@ internal static class PathParser
             else if (c is '\'' or '"')
             {
                 quote = c;
-                separatesToken = false;
+                hasPendingWhitespace = false;
                 builder.Append(c);
             }
             else if (char.IsWhiteSpace(c) is false)
             {
-                if (separatesToken && IsTokenCharacter(c))
+                if (hasPendingWhitespace && builder.Length > 0 && SeparatesTokens(builder[^1], c))
                 {
                     builder.Append(' ');
                 }
 
-                separatesToken = false;
+                hasPendingWhitespace = false;
                 builder.Append(c);
             }
             else
             {
-                separatesToken = builder.Length > 0 && IsTokenCharacter(builder[^1]);
+                hasPendingWhitespace = true;
             }
         }
 
         return builder.ToString();
     }
+
+    private static bool SeparatesTokens(char previous, char next) => (IsTokenCharacter(previous) && IsTokenCharacter(next)) || (previous is '.' && next is '.');
 
     private static bool IsTokenCharacter(char character) => char.IsLetterOrDigit(character) || character is '_' or '$' or '-';
 
@@ -381,12 +383,14 @@ internal static class PathParser
 
                     if (character == 'u')
                     {
-                        if (Position + 4 > text.Length || ushort.TryParse(text.AsSpan(Position, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var unicode) is false)
+                        var digits = text.AsSpan(Position, Math.Min(4, text.Length - Position));
+
+                        if (digits.Length is not 4 || digits.ContainsAnyExcept("0123456789abcdefABCDEF"))
                         {
                             throw new FormatException("Invalid Unicode escape in property name.");
                         }
 
-                        name.Append((char)unicode);
+                        name.Append((char)ushort.Parse(digits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
                         Position += 4;
                         continue;
                     }

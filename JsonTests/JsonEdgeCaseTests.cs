@@ -75,11 +75,27 @@ public sealed class JsonEdgeCaseTests
     [TestCase("$.items[1 0]")]
     [TestCase("$.items[- 1]")]
     [TestCase("$.items[*]|dis tinct")]
+    [TestCase("$ . . firstname")]
+    [TestCase("$. \t. firstname")]
     public void Whitespace_does_not_silently_join_separate_tokens(string expression)
     {
         var selector = new JsonFieldSelector("""{"firstname":42,"items":[1,2]}""");
 
         Assert.That(() => selector.Select(expression), Throws.TypeOf<FormatException>());
+    }
+
+    [TestCase("$['\\u 041']")]
+    [TestCase("$['\\u041 ']")]
+    [TestCase("$['\\u041\0']")]
+    public void Unicode_escapes_require_four_hex_digits(string expression)
+    {
+        var selector = new JsonFieldSelector("""{"A":1}""");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => selector.Select(expression), Throws.TypeOf<FormatException>());
+            Assert.That(selector.Select("""$['\u0041']"""), Is.EqualTo("1"));
+        }
     }
 
     [TestCase("$[*][value:a,value:b]")]

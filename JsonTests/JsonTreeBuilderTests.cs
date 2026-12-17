@@ -90,6 +90,26 @@ public class JsonTreeBuilderTests
         }
     }
 
+    [TestCase(float.NaN)]
+    [TestCase(float.PositiveInfinity)]
+    [TestCase(float.NegativeInfinity)]
+    [TestCase(double.NaN)]
+    [TestCase(double.PositiveInfinity)]
+    [TestCase(double.NegativeInfinity)]
+    public void Builder_rejects_non_finite_numbers_before_modifying_the_tree(object value)
+    {
+        var objectTree = JsonTree.Create().Add("valid", 1);
+        var arrayTree = JsonTree.CreateArray().Add(array => array.Add(1));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(() => objectTree.Add("invalid", value), Throws.TypeOf<ArgumentException>());
+            Assert.That(() => arrayTree.Add(array => array.Add(value)), Throws.TypeOf<ArgumentException>());
+            Assert.That(objectTree.ToJsonString(), Is.EqualTo("""{"valid":1}"""));
+            Assert.That(arrayTree.ToJsonString(), Is.EqualTo("[1]"));
+        }
+    }
+
     [Test]
     public void Unsupported_value_type_cannot_be_added()
     {

@@ -148,7 +148,7 @@ public sealed partial class JsonTree
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 
-    public Node[] Flatten() => _flattened ??= Root.Flatten();
+    public Node[] Flatten() => [.. _flattened ??= Root.Flatten()];
 
     private void InvalidateCaches()
     {

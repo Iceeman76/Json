@@ -123,8 +123,9 @@ public sealed partial class JsonTree
                 bool boolValue => (boolValue ? JsonValueKind.True : JsonValueKind.False, boolValue),
                 byte or sbyte or short or ushort or int or uint or long => (JsonValueKind.Number, Convert.ToInt64(value)),
                 ulong ulongValue => (JsonValueKind.Number, ulongValue <= long.MaxValue ? Convert.ToInt64(ulongValue) : Convert.ToDecimal(ulongValue)),
-                float floatValue => (JsonValueKind.Number, Convert.ToDouble(floatValue)),
-                double doubleValue => (JsonValueKind.Number, doubleValue),
+                float floatValue when float.IsFinite(floatValue) => (JsonValueKind.Number, Convert.ToDouble(floatValue)),
+                double doubleValue when double.IsFinite(doubleValue) => (JsonValueKind.Number, doubleValue),
+                float or double => throw new ArgumentException("JSON numbers must be finite.", nameof(value)),
                 decimal decimalValue => (JsonValueKind.Number, decimalValue),
                 JsonNumber number => (JsonValueKind.Number, number),
                 _ => throw new ArgumentException($"Unsupported JSON value type: {value.GetType().FullName}", nameof(value))

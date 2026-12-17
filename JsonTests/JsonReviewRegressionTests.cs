@@ -17,7 +17,7 @@ public sealed class JsonReviewRegressionTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(tree.ToJsonString(), Is.EqualTo("""{"valid":1}"""));
-            Assert.That(tree.Flatten(), Is.SameAs(nodes));
+            Assert.That(tree.Flatten(), Is.EqualTo(nodes));
         }
 
         tree.Add("next", 2);
@@ -40,6 +40,24 @@ public sealed class JsonReviewRegressionTests
             Assert.That(tree.ToJsonString(), Is.EqualTo("[1,2]"));
             Assert.That(tree.FindNode("$[1]")!.Value, Is.EqualTo(2L));
             Assert.That(tree.FindNode("$[1]")!.JsonPath, Is.EqualTo("$[1]"));
+        }
+    }
+
+    [Test]
+    public void Replacing_a_flattened_entry_does_not_change_subsequent_results()
+    {
+        var tree = JsonTree.Create().Add("original", 1);
+        var nodes = tree.Flatten();
+        nodes[0] = new JsonTree.Node("replacement");
+
+        Assert.That(tree.Flatten()[0], Is.SameAs(tree.FindNode("$.original")));
+
+        tree.Add("next", 2);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tree.Flatten()[0], Is.SameAs(tree.FindNode("$.original")));
+            Assert.That(tree.Flatten()[1], Is.SameAs(tree.FindNode("$.next")));
         }
     }
 

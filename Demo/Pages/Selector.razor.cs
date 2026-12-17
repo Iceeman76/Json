@@ -1024,7 +1024,7 @@ public sealed partial class Selector : IDisposable
             _fieldSelector = new JsonFieldSelector(_inputTree);
             JsonValid = true;
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
             JsonValid = false;
             _inputError = exception.Message;

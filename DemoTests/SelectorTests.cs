@@ -55,13 +55,19 @@ public sealed class SelectorTests
         }
     }
 
-    [Test]
-    public async Task Recovers_after_invalid_json_is_corrected()
+    [TestCase("{")]
+    [TestCase("""{"name":"\uD800"}""")]
+    [TestCase("""{"\uD800":1}""")]
+    public async Task Recovers_after_invalid_json_is_corrected(string invalidJson)
     {
         var component = _context.Render<Selector>();
-        await component.Find("#json-input").InputAsync(new ChangeEventArgs { Value = "{" });
+        await component.Find("#json-input").InputAsync(new ChangeEventArgs { Value = invalidJson });
 
-        Assert.That(component.Find("#result-output").ClassList, Does.Contain("output-error"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(component.Find("#result-output").ClassList, Does.Contain("output-error"));
+            Assert.That(component.Find(".validity").ClassList, Does.Contain("invalid"));
+        }
 
         await component.Find("#json-input").InputAsync(new ChangeEventArgs { Value = "42" });
 
