@@ -59,7 +59,7 @@ public sealed partial class JsonTree
         {
             EnsureArray();
             var (kind, storedValue) = ConvertValue(value);
-            var node = AddNode(_children.Count.ToString(), isArrayIndex: true);
+            var node = AddNode(ChildCount.ToString(), isArrayIndex: true);
             node.Kind = kind;
             node.Value = storedValue;
 
@@ -85,7 +85,7 @@ public sealed partial class JsonTree
         {
             EnsureArray();
 
-            var node = AddNode(_children.Count.ToString(), isArrayIndex: true);
+            var node = AddNode(ChildCount.ToString(), isArrayIndex: true);
             node.Kind = JsonValueKind.Object;
             configure(node);
 
@@ -107,7 +107,7 @@ public sealed partial class JsonTree
         {
             EnsureArray();
 
-            var node = AddNode(_children.Count.ToString(), isArrayIndex: true);
+            var node = AddNode(ChildCount.ToString(), isArrayIndex: true);
             node.Kind = JsonValueKind.Array;
             configure(node);
 

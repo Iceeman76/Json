@@ -16,12 +16,13 @@ public sealed partial class JsonTree
         private JsonTree? _tree;
         public JsonValueKind Kind { get; set; }
         public bool InArray { get; private init; }
-        public IReadOnlyList<Node> Children => _children;
+        public IReadOnlyList<Node> Children => _children is { } children ? children : Array.Empty<Node>();
 
-        private bool HasChildren => _children.Count > 0;
+        private bool HasChildren => ChildCount > 0;
+        private int ChildCount => _children?.Count ?? 0;
 
         private Node? _parent;
-        private readonly List<Node> _children = [];
+        private List<Node>? _children;
 
         internal void AttachTo(JsonTree tree)
         {
@@ -38,7 +39,7 @@ public sealed partial class JsonTree
                 PathSegment = BuildPathSegment(name, isArrayIndex)
             };
 
-            _children.Add(node);
+            (_children ??= []).Add(node);
             _tree?.InvalidateCaches();
 
             return node;
@@ -63,16 +64,21 @@ public sealed partial class JsonTree
 
         internal Node? FindChild(PathStep step)
         {
-            if (step.Kind == StepKind.Element)
+            if (_children is not { } children)
+            {
+                return null;
+            }
+
+            if (step.Kind is StepKind.Element)
             {
                 if (Kind is not JsonValueKind.Array || int.TryParse(step.Name, out var index) is false)
                 {
                     return null;
                 }
 
-                var resolvedIndex = index < 0 ? _children.Count + index : index;
+                var resolvedIndex = index < 0 ? children.Count + index : index;
 
-                return resolvedIndex >= 0 && resolvedIndex < _children.Count ? _children[resolvedIndex] : null;
+                return resolvedIndex >= 0 && resolvedIndex < children.Count ? children[resolvedIndex] : null;
             }
 
             if (Kind is not JsonValueKind.Object)
@@ -80,8 +86,22 @@ public sealed partial class JsonTree
                 return null;
             }
 
-            return _children.FirstOrDefault(child => string.Equals(child.Name, step.Name, StringComparison.Ordinal))
-                ?? _children.FirstOrDefault(child => string.Equals(child.Name, step.Name, StringComparison.OrdinalIgnoreCase));
+            Node? fallback = null;
+
+            foreach (var child in children)
+            {
+                if (string.Equals(child.Name, step.Name, StringComparison.Ordinal))
+                {
+                    return child;
+                }
+
+                if (fallback is null && string.Equals(child.Name, step.Name, StringComparison.OrdinalIgnoreCase))
+                {
+                    fallback = child;
+                }
+            }
+
+            return fallback;
         }
 
         private string BuildJsonPath()
@@ -141,9 +161,12 @@ public sealed partial class JsonTree
                 result.Add(this);
             }
 
-            foreach (var child in _children)
+            if (_children is { } children)
             {
-                child.CollectNodes(result);
+                foreach (var child in children)
+                {
+                    child.CollectNodes(result);
+                }
             }
         }
 
@@ -175,9 +198,12 @@ public sealed partial class JsonTree
                 sb.AppendLine();
             }
 
-            foreach (var node in _children)
+            if (_children is { } children)
             {
-                node.BuildRecursiveString(sb, depth + 1);
+                foreach (var node in children)
+                {
+                    node.BuildRecursiveString(sb, depth + 1);
+                }
             }
         }
 
@@ -192,9 +218,12 @@ public sealed partial class JsonTree
 
             writer.WriteNode(this, InArray);
 
-            foreach (var node in _children)
+            if (_children is { } children)
             {
-                node.BuildRecursiveJson(writer);
+                foreach (var node in children)
+                {
+                    node.BuildRecursiveJson(writer);
+                }
             }
 
             writer.WriteEndNode(this);

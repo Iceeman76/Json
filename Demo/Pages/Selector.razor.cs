@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -21,7 +22,6 @@ public sealed partial class Selector : IDisposable
 
     private string JsonInput { get; set; } = "";
     private string SelectorInput { get; set; } = "$";
-    private string Result { get; set; } = "";
     private string? ErrorMessage { get; set; }
     private bool QueryCopied { get; set; }
     private CancellationTokenSource? _copyResetCts;
@@ -39,9 +39,9 @@ public sealed partial class Selector : IDisposable
     private string? _inputError;
     private JsonTree? _inputTree;
     private JsonFieldSelector? _fieldSelector;
-    private JsonTree? _resultTree;
-    private (string Result, string? Error, ResultView View, bool Minified)? _renderedOutputKey;
-    private string _displayedOutput = "";
+    private JsonTree.Node? _resultRoot;
+    private (JsonTree.Node? Root, string? Error, ResultView View, bool Minified)? _renderedOutputKey;
+    private int _outputByteCount;
     private string _highlightedOutput = "";
     private string _outputGutter = "";
 
@@ -73,7 +73,7 @@ public sealed partial class Selector : IDisposable
         }
     }
 
-    private static int CountLines(string text) => string.IsNullOrEmpty(text) ? 1 : text.Split('\n').Length;
+    private static int CountLines(string text) => text.AsSpan().Count('\n') + 1;
 
     private static MarkupString BuildGutter(int lines)
     {
@@ -106,7 +106,7 @@ public sealed partial class Selector : IDisposable
     {
         get
         {
-            if (ErrorMessage is not null || string.IsNullOrEmpty(Result))
+            if (ErrorMessage is not null || _resultRoot is null)
             {
                 return "";
             }
@@ -122,24 +122,15 @@ public sealed partial class Selector : IDisposable
     {
         get
         {
-            if (ErrorMessage is not null || string.IsNullOrEmpty(Result))
+            if (ErrorMessage is not null || _resultRoot is null)
             {
                 return "";
             }
 
-            var bytes = Encoding.UTF8.GetByteCount(DisplayedResultText);
+            EnsureOutput();
+            var bytes = _outputByteCount;
 
             return bytes == 1 ? "1 byte" : $"{bytes.ToString("#,0", CultureInfo.InvariantCulture)} bytes";
-        }
-    }
-
-    private string DisplayedResultText
-    {
-        get
-        {
-            EnsureOutput();
-
-            return _displayedOutput;
         }
     }
 
@@ -153,7 +144,7 @@ public sealed partial class Selector : IDisposable
 
     private void ReformatResult(bool indent)
     {
-        if (ErrorMessage is not null || string.IsNullOrWhiteSpace(Result))
+        if (ErrorMessage is not null || _resultRoot is null)
         {
             return;
         }
@@ -342,7 +333,7 @@ public sealed partial class Selector : IDisposable
 
     private void EnsureOutput()
     {
-        var key = (Result, ErrorMessage, View, ResultMinified);
+        var key = (_resultRoot, ErrorMessage, View, ResultMinified);
 
         if (_renderedOutputKey == key)
         {
@@ -350,25 +341,22 @@ public sealed partial class Selector : IDisposable
         }
 
         _renderedOutputKey = key;
-        _displayedOutput = ErrorMessage ?? "";
 
-        if (ErrorMessage is null && _resultTree is not null)
+        if (ErrorMessage is null && View is ResultView.Json && _resultRoot is { } root)
         {
-            _displayedOutput = View == ResultView.Tree ? _resultTree.ToString().Replace("\r\n", "\n") : _resultTree.ToJsonString(new JsonWriterOptions { Indented = ResultMinified is false, NewLine = "\n" });
+            var output = new JsonOutput(ResultMinified);
+            RenderNode(root, output, 0);
+            _highlightedOutput = output.ToString();
+            _outputByteCount = output.ByteCount;
+            _outputGutter = BuildGutter(output.LineCount).Value;
+
+            return;
         }
 
-        if (ErrorMessage is null && View == ResultView.Json && _resultTree is not null)
-        {
-            var builder = new StringBuilder(_displayedOutput.Length + 64);
-            RenderNode(_resultTree.FindNode("$")!, builder, 0);
-            _highlightedOutput = builder.ToString();
-        }
-        else
-        {
-            _highlightedOutput = WebUtility.HtmlEncode(_displayedOutput);
-        }
-
-        _outputGutter = BuildGutter(CountLines(_displayedOutput)).Value;
+        var text = ErrorMessage ?? _resultRoot?.BuildBranchString().Replace("\r\n", "\n") ?? "";
+        _highlightedOutput = WebUtility.HtmlEncode(text);
+        _outputByteCount = Encoding.UTF8.GetByteCount(text);
+        _outputGutter = BuildGutter(CountLines(text)).Value;
     }
 
     private void SetView(ResultView view) => View = view;
@@ -388,147 +376,114 @@ public sealed partial class Selector : IDisposable
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    private void RenderNode(JsonTree.Node node, StringBuilder sb, int indent)
+    private static void RenderNode(JsonTree.Node node, JsonOutput output, int indent)
     {
-        switch (node.Kind)
+        if (node.Kind is JsonValueKind.Object or JsonValueKind.Array)
         {
-            case JsonValueKind.Object:
-                RenderObject(node, sb, indent);
-                break;
-            case JsonValueKind.Array:
-                RenderArray(node, sb, indent);
-                break;
-            case JsonValueKind.Undefined:
-            case JsonValueKind.String:
-            case JsonValueKind.Number:
-            case JsonValueKind.True:
-            case JsonValueKind.False:
-            case JsonValueKind.Null:
-            default:
-                RenderScalar(node, sb);
-                break;
-        }
-    }
+            RenderContainer(node, output, indent);
 
-    private void RenderObject(JsonTree.Node node, StringBuilder sb, int indent)
-    {
-        if (node.Children.Count == 0)
-        {
-            sb.Append("{}");
             return;
         }
 
-        sb.Append('{');
-        NewLine(sb);
-
-        for (var i = 0; i < node.Children.Count; i++)
+        var (cssClass, value) = node.Kind switch
         {
-            var child = node.Children[i];
-            AppendIndent(sb, indent + 1);
-            sb.Append("<span class=\"tok-key\" title=\"")
-                .Append(WebUtility.HtmlEncode(child.JsonPath))
-                .Append("\">")
-                .Append(WebUtility.HtmlEncode(ToJsonStringLiteral(child.Name)))
-                .Append(ResultMinified ? "</span>:" : "</span>: ");
-            RenderNode(child, sb, indent + 1);
+            JsonValueKind.String => ("tok-string", ToJsonStringLiteral((string)node.Value!)),
+            JsonValueKind.Number => ("tok-number", FormatNumber(node.Value)),
+            JsonValueKind.True => ("tok-bool", "true"),
+            JsonValueKind.False => ("tok-bool", "false"),
+            _ => ("tok-null", "null")
+        };
 
-            if (i < node.Children.Count - 1)
+        output.AppendToken(cssClass, node.JsonPath, value);
+    }
+
+    private static void RenderContainer(JsonTree.Node node, JsonOutput output, int indent)
+    {
+        var isObject = node.Kind is JsonValueKind.Object;
+        var children = node.Children;
+        output.Append(isObject ? '{' : '[');
+
+        if (children.Count > 0)
+        {
+            output.NewLine();
+
+            for (var index = 0; index < children.Count; index++)
             {
-                sb.Append(',');
+                var child = children[index];
+                output.AppendSpaces((indent + 1) * 2);
+
+                if (isObject)
+                {
+                    output.AppendToken("tok-key", child.JsonPath, ToJsonStringLiteral(child.Name));
+                    output.Append(':');
+                    output.AppendSpaces(1);
+                }
+
+                RenderNode(child, output, indent + 1);
+
+                if (index < children.Count - 1)
+                {
+                    output.Append(',');
+                }
+
+                output.NewLine();
             }
 
-            NewLine(sb);
+            output.AppendSpaces(indent * 2);
         }
 
-        AppendIndent(sb, indent);
-        sb.Append('}');
+        output.Append(isObject ? '}' : ']');
     }
 
-    private void RenderArray(JsonTree.Node node, StringBuilder sb, int indent)
-    {
-        if (node.Children.Count == 0)
-        {
-            sb.Append("[]");
-            return;
-        }
-
-        sb.Append('[');
-        NewLine(sb);
-
-        for (var i = 0; i < node.Children.Count; i++)
-        {
-            AppendIndent(sb, indent + 1);
-            RenderNode(node.Children[i], sb, indent + 1);
-
-            if (i < node.Children.Count - 1)
-            {
-                sb.Append(',');
-            }
-
-            NewLine(sb);
-        }
-
-        AppendIndent(sb, indent);
-        sb.Append(']');
-    }
-
-    private static void RenderScalar(JsonTree.Node node, StringBuilder sb)
-    {
-        var title = WebUtility.HtmlEncode(node.JsonPath);
-
-        switch (node.Kind)
-        {
-            case JsonValueKind.String:
-                sb.Append("<span class=\"tok-string\" title=\"").Append(title).Append("\">")
-                    .Append(WebUtility.HtmlEncode(ToJsonStringLiteral(node.Value as string ?? "")))
-                    .Append("</span>");
-                break;
-            case JsonValueKind.Number:
-                sb.Append("<span class=\"tok-number\" title=\"").Append(title).Append("\">")
-                    .Append(FormatNumber(node.Value))
-                    .Append("</span>");
-                break;
-            case JsonValueKind.True:
-            case JsonValueKind.False:
-                sb.Append("<span class=\"tok-bool\" title=\"").Append(title).Append("\">")
-                    .Append(node.Kind == JsonValueKind.True ? "true" : "false")
-                    .Append("</span>");
-                break;
-            case JsonValueKind.Undefined:
-            case JsonValueKind.Object:
-            case JsonValueKind.Array:
-            case JsonValueKind.Null:
-            default:
-                sb.Append("<span class=\"tok-null\" title=\"").Append(title).Append("\">null</span>");
-                break;
-        }
-    }
-
-    private void NewLine(StringBuilder sb)
-    {
-        if (!ResultMinified)
-        {
-            sb.Append('\n');
-        }
-    }
-
-    private void AppendIndent(StringBuilder sb, int indent)
-    {
-        if (!ResultMinified)
-        {
-            sb.Append(' ', indent * 2);
-        }
-    }
     private static string ToJsonStringLiteral(string value) => JsonSerializer.Serialize(value, StringLiteralOptions);
 
     private static string FormatNumber(object? value) => value switch
     {
-        long l => l.ToString(CultureInfo.InvariantCulture),
-        decimal d => d.ToString(CultureInfo.InvariantCulture),
-        double db => db.ToString(CultureInfo.InvariantCulture),
-        IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
-        _ => WebUtility.HtmlEncode(value?.ToString() ?? "0")
+        IFormattable number => number.ToString(null, CultureInfo.InvariantCulture),
+        _ => value?.ToString() ?? "0"
     };
+
+    private sealed class JsonOutput(bool minified)
+    {
+        private readonly StringBuilder _html = new();
+
+        public int ByteCount { get; private set; }
+        public int LineCount { get; private set; } = 1;
+
+        public void Append(char character)
+        {
+            _html.Append(character);
+            ByteCount++;
+        }
+
+        public void AppendSpaces(int count)
+        {
+            if (minified is false)
+            {
+                _html.Append(' ', count);
+                ByteCount += count;
+            }
+        }
+
+        public void NewLine()
+        {
+            if (minified is false)
+            {
+                Append('\n');
+                LineCount++;
+            }
+        }
+
+        public void AppendToken(string cssClass, string path, string value)
+        {
+            _html.Append("<span class=\"").Append(cssClass).Append("\" title=\"")
+                .Append(WebUtility.HtmlEncode(path)).Append("\">")
+                .Append(WebUtility.HtmlEncode(value)).Append("</span>");
+            ByteCount += Encoding.UTF8.GetByteCount(value);
+        }
+
+        public override string ToString() => _html.ToString();
+    }
 
     private sealed record Example(string Name, string Json, string Selector, string Description);
 
@@ -914,13 +869,12 @@ public sealed partial class Selector : IDisposable
     {
         JsonInput = "";
         SelectorInput = "";
-        Result = "";
         ErrorMessage = null;
         ElapsedMs = null;
         ResultCount = 0;
         _inputTree = null;
         _fieldSelector = null;
-        _resultTree = null;
+        _resultRoot = null;
         _parsedInput = null;
         JsonValid = null;
         ResultMinified = false;
@@ -962,8 +916,7 @@ public sealed partial class Selector : IDisposable
     {
         _selectorDebounceCts?.Cancel();
         ErrorMessage = null;
-        Result = "";
-        _resultTree = null;
+        _resultRoot = null;
         _renderedOutputKey = null;
         ElapsedMs = null;
         ResultCount = 0;
@@ -986,13 +939,13 @@ public sealed partial class Selector : IDisposable
         try
         {
             var stopwatch = Stopwatch.StartNew();
-            Result = _fieldSelector!.Select(SelectorInput);
+            var output = new ArrayBufferWriter<byte>();
+            _fieldSelector!.Select(SelectorInput, output);
             stopwatch.Stop();
 
             ElapsedMs = stopwatch.Elapsed.TotalMilliseconds;
-            _resultTree = JsonTree.Parse(Result, maxDepth: 1000);
-            var root = _resultTree.FindNode("$")!;
-            ResultCount = root.Kind == JsonValueKind.Array ? root.Children.Count : 1;
+            _resultRoot = JsonTree.Parse(output.WrittenMemory, maxDepth: 1000).FindNode("$")!;
+            ResultCount = _resultRoot.Kind is JsonValueKind.Array ? _resultRoot.Children.Count : 1;
         }
         catch (Exception ex)
         {

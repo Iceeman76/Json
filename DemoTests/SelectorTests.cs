@@ -120,15 +120,24 @@ public sealed class SelectorTests
         Assert.That(component.Find("#result-output").TextContent, Does.Contain("0.123456789012345678901234567891"));
     }
 
-    [Test]
-    public async Task Formatted_result_byte_count_matches_the_rendered_text()
+    [TestCase("""{"name":"Åsa","items":[1,2]}""")]
+    [TestCase("""{"<tag>":"å🌍\n<&\"","numbers":[1e400,-3.14],"values":[true,null,{}]}""")]
+    public async Task Formatted_result_metadata_matches_the_rendered_text(string json)
     {
         var component = _context.Render<Selector>();
-        await component.Find("#json-input").InputAsync(new ChangeEventArgs { Value = "{\"name\":\"Åsa\",\"items\":[1,2]}" });
+        await component.Find("#json-input").InputAsync(new ChangeEventArgs { Value = json });
         var renderedText = component.Find("#result-output").TextContent;
         var expectedBytes = Encoding.UTF8.GetByteCount(renderedText).ToString("#,0", CultureInfo.InvariantCulture);
+        var expectedLineCount = renderedText.AsSpan().Count('\n') + 1;
+        using var expectedJson = JsonDocument.Parse(json);
+        using var actualJson = JsonDocument.Parse(renderedText);
 
-        Assert.That(component.FindAll(".panel-header")[1].TextContent, Does.Contain($"{expectedBytes} bytes"));
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(JsonElement.DeepEquals(expectedJson.RootElement, actualJson.RootElement), Is.True);
+            Assert.That(component.FindAll(".panel-header")[1].TextContent, Does.Contain($"{expectedBytes} bytes"));
+            Assert.That(component.Find("#output-gutter").TextContent.TrimEnd().AsSpan().Count('\n') + 1, Is.EqualTo(expectedLineCount));
+        }
     }
 
     [TestCase("42")]
